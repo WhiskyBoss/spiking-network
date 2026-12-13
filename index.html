@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>脈衝神經網路 Spiking Neural Network｜LIF 神經元與 STDP 學習</title>
+<style>
+:root{--bg:#0c101d;--panel:#151c30;--panel2:#1c2745;--ink:#e8ecf8;--mut:#9aa7c7;--acc:#ffb454;--acc2:#5fd0a5;--bad:#ff6b7a;--line:#2a3560}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1180px;margin:0 auto}
+h1{font-size:clamp(22px,4.5vw,34px);margin:0 0 4px}
+.sub{color:var(--mut);margin:0 0 6px;font-size:15px}
+main{max-width:1180px;margin:0 auto;padding:10px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){main{grid-template-columns:minmax(0,1fr) 320px}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+canvas{display:block;width:100%;height:auto;border-radius:10px;background:#0f1730}
+#raster{aspect-ratio:16/7}
+.grid2{display:grid;grid-template-columns:1fr;gap:10px;margin-top:10px}
+@media(min-width:640px){.grid2{grid-template-columns:1fr 1fr}}
+#traces,#weights{aspect-ratio:1/1}
+.cap{font-size:13px;color:var(--mut);margin:4px 2px 0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 2px}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 14px;font-size:15px;cursor:pointer;min-height:42px}
+button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#23160a;border-color:var(--acc);font-weight:700}
+button[aria-pressed="true"]{background:var(--acc2);color:#06231a;border-color:var(--acc2);font-weight:700}
+label.ctl{display:block;font-size:14px;color:var(--mut);margin:12px 0 2px}
+label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.stat{background:var(--panel2);border-radius:10px;padding:8px 10px}
+.stat .k{font-size:12px;color:var(--mut)}.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+#status{font-size:15px;min-height:24px;color:var(--acc2);font-weight:600}
+.note{font-size:13.5px;color:var(--mut)}
+h2{font-size:17px;margin:4px 0 8px}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 34px;color:var(--mut);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+<h1>⚡ 脈衝神經網路</h1>
+<p class="sub">洩漏積分放電（LIF）神經元以離散脈衝溝通；STDP 規則依「誰先放電」強化或弱化突觸。按「模式學習示範」，看重複出現的輸入序列如何被網路學起來。</p>
+</header>
+<main>
+<section class="card">
+<canvas id="raster" width="960" height="420" aria-label="脈衝光柵圖"></canvas>
+<p class="cap">光柵圖（raster plot）：每一點是一次脈衝，縱軸為神經元編號（上方興奮性、下方紅色抑制性），橫軸為最近 2 秒。</p>
+<div class="grid2">
+<div><canvas id="traces" width="460" height="460" aria-label="膜電位軌跡"></canvas>
+<p class="cap">前 6 個神經元的膜電位（mV），虛線為放電閾值 −50 mV。</p></div>
+<div><canvas id="weights" width="460" height="460" aria-label="突觸權重矩陣熱圖"></canvas>
+<p class="cap">突觸權重矩陣（列＝突觸前、行＝突觸後）：亮＝強興奮、紅＝抑制、暗＝無連接。</p></div>
+</div>
+<p id="status" role="status"></p>
+<div class="row">
+<button id="btnPlay" class="primary">⏸ 暫停</button>
+<button id="btnPattern">🎯 模式學習示範</button>
+<button id="btnStdp" aria-pressed="true">STDP：開</button>
+<button id="btnReset">↺ 重置</button>
+</div>
+</section>
+<aside class="card">
+<h2>控制</h2>
+<label class="ctl">外部輸入率（Hz/神經元）<b id="vRate">10</b></label>
+<input id="rngRate" type="range" min="0" max="30" step="1" value="10">
+<label class="ctl">STDP 時間窗 τ（ms）<b id="vTau">20</b></label>
+<input id="rngTau" type="range" min="5" max="60" step="1" value="20">
+<label class="ctl">神經元數量 <b id="vCount">80</b></label>
+<input id="rngCount" type="range" min="30" max="160" step="10" value="80">
+<label class="ctl">模擬速度 <b id="vSpeed">1×</b></label>
+<input id="rngSpeed" type="range" min="1" max="4" step="1" value="1">
+<div class="stats">
+<div class="stat"><div class="k">模擬時間</div><div class="v" id="stTime">0 ms</div></div>
+<div class="stat"><div class="k">平均放電率</div><div class="v" id="stRate">0 Hz</div></div>
+<div class="stat"><div class="k">總脈衝數</div><div class="v" id="stSpikes">0</div></div>
+<div class="stat"><div class="k">平均興奮權重</div><div class="v" id="stW">0</div></div>
+</div>
+<h2 style="margin-top:16px">模型說明</h2>
+<p class="note">每個神經元是洩漏積分放電（LIF）模型：τ<sub>m</sub>·dV/dt = −(V−E<sub>L</sub>) + R·I，E<sub>L</sub>=−65 mV、閾值 −50 mV、τ<sub>m</sub>=20 ms，放電後重置並進入 2 ms 不反應期（以指數積分精確離散化，dt=1 ms）。80% 為興奮性、20% 為抑制性（Dale 原則：同一神經元的輸出突觸同號），隨機稀疏連接（p=0.15），突觸電流以 τ<sub>s</sub>=5 ms 衰減。</p>
+<p class="note"><strong>STDP</strong>：突觸前比突觸後早 Δt 放電 → 權重增加 A<sub>+</sub>·exp(−Δt/τ)（因果強化）；順序相反 → 權重減少 A<sub>−</sub>·exp(Δt/τ)。僅興奮→興奮突觸可塑，權重夾在 [0, w<sub>max</sub>]。</p>
+<p class="note"><strong>模式學習示範</strong>：8 個輸入神經元依固定順序、每 250 ms 重複放電一次序列，並共同投射到一個帶背景去極化（+9 mV）的讀出神經元。STDP 會強化「序列中較早→較晚」與「輸入→讀出」的突觸，使讀出神經元逐漸學會在序列出現時放電；關閉 STDP 再跑一次可對照。</p>
+<p class="note">簡化之處：真實神經元有樹突運算、傳導延遲、短期突觸可塑性與多種離子通道，本模型皆省略；參數為教學設定。</p>
+</aside>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本頁為簡化的教育模擬，僅供學習計算神經科學概念（LIF 模型、STDP），不代表真實大腦的完整運作，亦非醫療或診斷工具。資料不離開你的瀏覽器。</p>
+</footer>
+<script>
+"use strict";
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+const clamp=(x,lo,hi)=>x<lo?lo:x>hi?hi:x;
+
+const DEFAULT_PARAMS={
+  n:80, excFrac:0.8, pConnect:0.15,
+  tauM:20, eL:-65, vTh:-50, vReset:-65, refractory:2, /* ms, mV */
+  tauS:5,                 /* synaptic current decay, ms */
+  wExc:0.55, wInh:-1.4, wMax:1.6,
+  inputRate:10,            /* Hz Poisson drive per neuron */
+  inputWeight:1.9,        /* mV-equivalent kick per external spike */
+  stdp:true, aPlus:0.03, aMinus:0.032, tauStdp:20
+};
+/* Exact exponential integration of tauM dV/dt = -(V-eL) + I (I in mV units) */
+function lifStep(V,I,dt,P){
+  const p=P||DEFAULT_PARAMS;
+  const decay=Math.exp(-dt/p.tauM);
+  return p.eL+(V-p.eL)*decay+I*(1-decay);
+}
+/* STDP kernel: dt = t_post - t_pre (ms). Causal (dt>0) potentiates. */
+function stdpDelta(dt,P){
+  const p=P||DEFAULT_PARAMS;
+  if(dt>0)return p.aPlus*Math.exp(-dt/p.tauStdp);
+  if(dt<0)return -p.aMinus*Math.exp(dt/p.tauStdp);
+  return 0;
+}
+function createNetwork(params,seed){
+  const P=Object.assign({},DEFAULT_PARAMS,params||{});
+  const rng=mulberry32(seed===undefined?777:seed);
+  const n=P.n, nExc=Math.round(n*P.excFrac);
+  const net={P,rng,time:0,n,nExc,
+    V:new Float64Array(n).fill(P.eL),
+    I:new Float64Array(n),               /* synaptic current (mV units) */
+    refr:new Int32Array(n),
+    lastSpike:new Float64Array(n).fill(-1e9),
+    spikeCount:new Int32Array(n),
+    isExc:Array.from({length:n},(_,i)=>i<nExc),
+    W:[],out:[],                          /* W[pre] = Map post->weight ; out[pre]=[post...] */
+    raster:[],                            /* {t,i} recent spikes */
+    traces:[],                            /* membrane history for first neurons */
+    totalSpikes:0,pattern:null};
+  for(let pre=0;pre<n;pre++){
+    net.W.push(new Map());net.out.push([]);
+    for(let post=0;post<n;post++){
+      if(pre===post)continue;
+      if(rng()<P.pConnect){
+        const w=net.isExc[pre]?P.wExc*(0.4+0.9*rng()):P.wInh*(0.5+0.8*rng());
+        net.W[pre].set(post,w);net.out[pre].push(post);
+      }
+    }
+  }
+  return net;
+}
+function meanExcWeight(net){
+  let s=0,c=0;
+  for(let pre=0;pre<net.nExc;pre++)for(const w of net.W[pre].values()){s+=w;c++;}
+  return c?s/c:0;
+}
+/* Apply one STDP update to synapse pre->post given spike-time difference. */
+function applySTDP(net,pre,post,dt){
+  if(!net.W[pre].has(post))return null;
+  if(!net.isExc[pre]||!net.isExc[post])return net.W[pre].get(post); /* only E->E plastic */
+  const w=clamp(net.W[pre].get(post)+stdpDelta(dt,net.P),0,net.P.wMax);
+  net.W[pre].set(post,w);return w;
+}
+function deliverSpike(net,pre){
+  /* synaptic currents + STDP pairing with recent postsynaptic spikes */
+  for(const post of net.out[pre]){
+    net.I[post]+=net.W[pre].get(post)*40; /* weight -> current kick (PSP peak ~ w*6.3 mV) */
+    if(net.P.stdp){
+      const dt=net.lastSpike[post]-net.time; /* post fired before pre: anti-causal */
+      if(dt<0&&dt>-4*net.P.tauStdp)applySTDP(net,pre,post,dt);
+    }
+  }
+  /* this spike as postsynaptic event: potentiate inputs that fired just before */
+  if(net.P.stdp&&net.isExc[pre]){
+    for(let src=0;src<net.nExc;src++){
+      if(!net.W[src].has(pre))continue;
+      const dt=net.time-net.lastSpike[src];
+      if(dt>0&&dt<4*net.P.tauStdp)applySTDP(net,src,pre,dt);
+    }
+  }
+}
+function stepNetwork(net,externalSpikes){
+  const P=net.P,dt=1;net.time+=dt;
+  const decayS=Math.exp(-dt/P.tauS);
+  const spiked=[];
+  /* pattern drive: scheduled forced spikes */
+  let forced=null;
+  if(net.pattern){
+    const pat=net.pattern;
+    const phase=net.time%pat.period;
+    forced=new Set();
+    pat.sequence.forEach((neuron,k)=>{if(phase===k*pat.spacing)forced.add(neuron);});
+  }
+  for(let i=0;i<net.n;i++){
+    net.I[i]*=decayS;
+    /* Poisson external input */
+    if(P.inputRate>0&&net.rng()<P.inputRate/1000)net.I[i]+=P.inputWeight*40;
+    if(externalSpikes&&externalSpikes.has(i))net.I[i]+=P.inputWeight*80;
+    if(net.refr[i]>0){net.refr[i]--;net.V[i]=P.vReset;continue;}
+    const bias=(net.pattern&&i===net.pattern.readout)?net.pattern.readoutBias:0;
+    net.V[i]=lifStep(net.V[i],net.I[i]+bias,dt,P);
+    if((forced&&forced.has(i))||net.V[i]>=P.vTh){
+      net.V[i]=P.vReset;net.refr[i]=P.refractory;
+      net.lastSpike[i]=net.time;net.spikeCount[i]++;net.totalSpikes++;
+      spiked.push(i);
+      net.raster.push({t:net.time,i});
+    }
+  }
+  for(const i of spiked)deliverSpike(net,i);
+  /* keep raster window 2000 ms */
+  while(net.raster.length&&net.raster[0].t<=net.time-2000)net.raster.shift();
+  if(net.time%2===0){
+    net.traces.push(Array.from(net.V.slice(0,6)));
+    if(net.traces.length>500)net.traces.shift();
+  }
+  return spiked;
+}
+function runNetwork(net,ms){let s=0;for(let t=0;t<ms;t++)s+=stepNetwork(net).length;return s;}
+function firingRates(net,windowMs){
+  /* spikes in raster window -> Hz per neuron */
+  const counts=new Array(net.n).fill(0);
+  for(const r of net.raster)counts[r.i]++;
+  const sec=(windowMs||2000)/1000;
+  return counts.map(c=>c/sec);
+}
+/* ---- pattern-learning demo ---- */
+function setupPattern(net){
+  /* 8 input neurons (0..7) fire in sequence; all project to readout = nExc-1.
+     Ensure causal chain links k->k+1 and input->readout exist. */
+  const seq=[0,1,2,3,4,5,6,7],readout=net.nExc-1;
+  const ensure=(pre,post,w)=>{if(!net.W[pre].has(post)){net.W[pre].set(post,w);net.out[pre].push(post);}};
+  for(let k=0;k<seq.length-1;k++)ensure(seq[k],seq[k+1],0.3);
+  for(const s of seq)ensure(s,readout,0.3);
+  net.pattern={sequence:seq,readout,period:250,spacing:12,readoutBias:9};
+  return net.pattern;
+}
+function patternWeights(net){
+  const pat=net.pattern;let chain=0,read=0;
+  for(let k=0;k<pat.sequence.length-1;k++)chain+=net.W[pat.sequence[k]].get(pat.sequence[k+1])||0;
+  for(const s of pat.sequence)read+=net.W[s].get(pat.readout)||0;
+  return{chainMean:chain/(pat.sequence.length-1),readoutMean:read/pat.sequence.length};
+}
+function runPatternDemo(params,seed,reps){
+  const net=createNetwork(Object.assign({inputRate:2},params||{}),seed);
+  setupPattern(net);
+  const before=patternWeights(net);
+  const readBefore=net.spikeCount[net.pattern.readout];
+  runNetwork(net,(reps||40)*net.pattern.period);
+  const after=patternWeights(net);
+  return{net,before,after,
+    readoutSpikes:net.spikeCount[net.pattern.readout]-readBefore,
+    reps:reps||40};
+}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const rasterC=$("raster"),tracesC=$("traces"),weightsC=$("weights");
+const rctx=rasterC.getContext&&rasterC.getContext("2d");
+const tctx=tracesC.getContext&&tracesC.getContext("2d");
+const wctx=weightsC.getContext&&weightsC.getContext("2d");
+let net=createNetwork({},20261214);
+let playing=true,speed=1,patternOn=false;
+function draw(){
+  if(rctx){
+    const W=rasterC.width,H=rasterC.height;
+    rctx.fillStyle="#0f1730";rctx.fillRect(0,0,W,H);
+    const t1=net.time,t0=t1-2000;
+    rctx.fillStyle="rgba(255,107,122,0.07)";
+    const yExc=H*net.nExc/net.n;rctx.fillRect(0,yExc,W,H-yExc);
+    for(const r of net.raster){
+      const x=(r.t-t0)/2000*W,y=(r.i+0.5)/net.n*H;
+      rctx.fillStyle=net.isExc[r.i]?"#ffd166":"#ff6b7a";
+      rctx.fillRect(x-1.5,y-1.5,3,3);
+    }
+    rctx.fillStyle="#9aa7c7";rctx.font="19px system-ui";
+    rctx.fillText("興奮性",10,24);rctx.fillText("抑制性",10,H-10);
+    if(patternOn){rctx.fillStyle="#5fd0a5";rctx.fillText("模式序列播放中（每 250 ms）",120,24);}
+  }
+  if(tctx){
+    const W=tracesC.width,H=tracesC.height;
+    tctx.fillStyle="#0f1730";tctx.fillRect(0,0,W,H);
+    const vMin=-75,vMax=-42,yOf=v=>H-14-(v-vMin)/(vMax-vMin)*(H-28);
+    tctx.strokeStyle="rgba(255,107,122,0.7)";tctx.setLineDash([6,5]);
+    tctx.beginPath();tctx.moveTo(0,yOf(net.P.vTh));tctx.lineTo(W,yOf(net.P.vTh));tctx.stroke();
+    tctx.setLineDash([]);
+    const cols=["#ffd166","#5fd0a5","#5aa9ff","#c792ea","#ff9e64","#7ee0ff"];
+    for(let k=0;k<6;k++){
+      tctx.strokeStyle=cols[k];tctx.lineWidth=1.8;tctx.beginPath();
+      net.traces.forEach((row,i)=>{const x=i/499*W,y=yOf(clamp(row[k],vMin,vMax));
+        i?tctx.lineTo(x,y):tctx.moveTo(x,y);});
+      tctx.stroke();
+    }
+    tctx.fillStyle="#9aa7c7";tctx.font="18px system-ui";tctx.fillText("閾值 −50 mV",10,yOf(net.P.vTh)-8);
+  }
+  if(wctx){
+    const W=weightsC.width,H=weightsC.height,cell=W/net.n;
+    wctx.fillStyle="#0f1730";wctx.fillRect(0,0,W,H);
+    for(let pre=0;pre<net.n;pre++)for(const[post,w]of net.W[pre]){
+      if(w>=0){const a=clamp(w/net.P.wMax,0,1);
+        wctx.fillStyle=`rgba(255,${180-Math.round(60*a)},60,${0.15+0.85*a})`;}
+      else wctx.fillStyle=`rgba(255,80,100,${clamp(-w/2,0.15,0.95)})`;
+      wctx.fillRect(post*cell,pre*cell,Math.max(cell,1.4),Math.max(cell,1.4));
+    }
+  }
+}
+function refresh(){
+  $("stTime").textContent=net.time.toLocaleString("zh-Hant")+" ms";
+  const rates=firingRates(net);
+  const mean=rates.reduce((a,b)=>a+b,0)/net.n;
+  $("stRate").textContent=mean.toFixed(1)+" Hz";
+  $("stSpikes").textContent=net.totalSpikes.toLocaleString("zh-Hant");
+  $("stW").textContent=meanExcWeight(net).toFixed(3);
+  if(patternOn){
+    const pw=patternWeights(net);
+    $("status").textContent=`模式學習中：序列鏈平均權重 ${pw.chainMean.toFixed(3)}、輸入→讀出 ${pw.readoutMean.toFixed(3)}（STDP ${net.P.stdp?"開":"關"}）`;
+  }
+}
+let frameCount=0;
+function frame(){
+  if(playing){runNetwork(net,16*speed);}
+  frameCount++;
+  draw();if(frameCount%6===0)refresh();
+  if(typeof requestAnimationFrame==="function")requestAnimationFrame(frame);
+}
+$("btnPlay").addEventListener("click",()=>{playing=!playing;
+  $("btnPlay").textContent=playing?"⏸ 暫停":"▶ 播放";});
+$("btnPattern").addEventListener("click",()=>{
+  if(!patternOn){setupPattern(net);patternOn=true;
+    $("btnPattern").textContent="⏹ 停止模式示範";
+    $("status").textContent="模式序列開始重複播放，觀察權重熱圖與讀出神經元…";}
+  else{net.pattern=null;patternOn=false;$("btnPattern").textContent="🎯 模式學習示範";
+    $("status").textContent="";}
+  refresh();});
+$("btnStdp").addEventListener("click",()=>{
+  net.P.stdp=!net.P.stdp;
+  $("btnStdp").textContent="STDP："+(net.P.stdp?"開":"關");
+  $("btnStdp").setAttribute("aria-pressed",String(net.P.stdp));});
+$("btnReset").addEventListener("click",()=>{
+  net=createNetwork({n:+$("rngCount").value,inputRate:+$("rngRate").value,
+    tauStdp:+$("rngTau").value,stdp:$("btnStdp").getAttribute("aria-pressed")==="true"},
+    (Math.random()*1e9)|0);
+  patternOn=false;$("btnPattern").textContent="🎯 模式學習示範";$("status").textContent="";
+  refresh();draw();});
+$("rngRate").addEventListener("input",e=>{$("vRate").textContent=e.target.value;net.P.inputRate=+e.target.value;});
+$("rngTau").addEventListener("input",e=>{$("vTau").textContent=e.target.value;net.P.tauStdp=+e.target.value;});
+$("rngCount").addEventListener("input",e=>{$("vCount").textContent=e.target.value;});
+$("rngCount").addEventListener("change",()=>$("btnReset").click());
+$("rngSpeed").addEventListener("input",e=>{speed=+e.target.value;$("vSpeed").textContent=speed+"×";});
+refresh();draw();
+if(typeof requestAnimationFrame==="function")requestAnimationFrame(frame);
+
+window.__app={mulberry32,lifStep,stdpDelta,createNetwork,stepNetwork,runNetwork,
+  applySTDP,meanExcWeight,firingRates,setupPattern,patternWeights,runPatternDemo,
+  DEFAULT_PARAMS,getNet:()=>net,
+  reset:(seed,n)=>{net=createNetwork({n:n||80},seed);patternOn=false;refresh();return net;}};
+</script>
+</body>
+</html>
