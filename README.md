@@ -1,6 +1,6 @@
 # 脈衝神經網路 Spiking Neural Network
 
-🔗 https://kavalan-whisky.github.io/spiking-network/
+🔗 https://whiskyboss.github.io/spiking-network/
 
 洩漏積分放電（LIF）神經元網路 + STDP 突觸可塑性的即時模擬，含模式學習示範。
 
